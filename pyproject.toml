@@ -1,0 +1,43 @@
+[build-system]
+requires = ["setuptools>=64", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "32id-procedures"
+version = "0.0.1"
+description = "Executable Python procedures (alignments, baselines, recoveries, calibrations) for the APS 32-ID imaging beamline."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { file = "LICENSE" }
+authors = [
+    { name = "Francesco De Carlo" },
+]
+keywords = ["aps", "32-id", "tomography", "beamline", "alignment", "epics", "procedures"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Science/Research",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Scientific/Engineering",
+]
+dependencies = [
+    "nv200",
+    "numpy>=1.24",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=7",
+    "pytest-mock>=3",
+]
+
+[project.urls]
+Homepage = "https://github.com/decarlof/32id-procedures"
+"Issue tracker" = "https://github.com/decarlof/32id-procedures/issues"
+
+[tool.setuptools.packages.find]
+include = ["procedures*"]
+exclude = ["tests*"]
