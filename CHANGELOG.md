@@ -7,6 +7,19 @@ versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ---
 
+## Unreleased
+
+### Changed
+
+- `nv200_trigger_step_tomoscan`: the softGlue board that delays the piezo
+  triggers is now selected with `--fpga-prefix` (default `32idMZ2:SG:`)
+  instead of the hardcoded `32idMZ1:SG:`. The 32-ID softGlue board
+  `32idMZ1` failed and was replaced by `32idMZ2` (`mz-32id02`,
+  `10.54.102.27`) on 2026-12-16. The delay lines (`GateDly-2` for X,
+  `GateDly-3` for Y) and units (100 ns) are unchanged.
+
+---
+
 ## v0.0.1 — `nv200_trigger_step` ported from 2bm-procedures
 
 ### Summary

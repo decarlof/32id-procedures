@@ -40,11 +40,13 @@ from nv200.shared_types import TransportType, PidLoopMode, TriggerInFunction
 from nv200.telnet_protocol import TelnetProtocol
 
 
-# softGlue delay generator PVs (per-axis piezo trigger delay).
+# softGlue delay generator PVs (per-axis piezo trigger delay), appended to
+# --fpga-prefix. X piezo TRG IN is on FPGA out2, Y on out3.
 # Delay units are 10 MHz clock cycles = 100 ns per unit, i.e.
 # 10_000_000 units per second (0.5 s exposure -> 5_000_000).
-GATE_DELAY_X_PV = '32idMZ1:SG:GateDly-2_DLY'
-GATE_DELAY_Y_PV = '32idMZ1:SG:GateDly-3_DLY'
+DEFAULT_FPGA_PREFIX = '32idMZ2:SG:'
+GATE_DELAY_X_SUFFIX = 'GateDly-2_DLY'
+GATE_DELAY_Y_SUFFIX = 'GateDly-3_DLY'
 DELAY_UNITS_PER_SECOND = 10_000_000
 
 
@@ -205,7 +207,14 @@ async def main():
                         help='PV prefix of the tomoscan instance to monitor. The script '
                              'subscribes to <PREFIX>StartScan and re-arms both piezos at '
                              'index 0 on every 0->1 transition. Default: %(default)s')
+    parser.add_argument('--fpga-prefix', default=DEFAULT_FPGA_PREFIX, metavar='PREFIX',
+                        help='PV prefix of the softGlueZynq board that delays the piezo '
+                             f'triggers. The script writes <PREFIX>{GATE_DELAY_X_SUFFIX} (X) '
+                             f'and <PREFIX>{GATE_DELAY_Y_SUFFIX} (Y). Default: %(default)s')
     args = parser.parse_args()
+
+    gate_delay_x_name = f'{args.fpga_prefix}{GATE_DELAY_X_SUFFIX}'
+    gate_delay_y_name = f'{args.fpga_prefix}{GATE_DELAY_Y_SUFFIX}'
 
     IP_X = '10.54.102.8'   # piexo3.xray.aps.anl.gov (MAC 00-80-A3-6F-BD-6E)
     IP_Y = '10.54.102.46'  # piexo4.xray.aps.anl.gov (MAC 00-80-A3-6F-BD-64)
@@ -285,19 +294,21 @@ async def main():
         # of <tomoscan_prefix>ExposureTime, both GateDly PVs are set to the
         # equivalent number of 100 ns units. This keeps the piezo step firing
         # during camera readout (i.e., after the exposure window).
-        gate_delay_x_pv = PV(GATE_DELAY_X_PV)
-        gate_delay_y_pv = PV(GATE_DELAY_Y_PV)
+        gate_delay_x_pv = PV(gate_delay_x_name)
+        gate_delay_y_pv = PV(gate_delay_y_name)
         if not gate_delay_x_pv.wait_for_connection(timeout=5.0):
-            raise RuntimeError(f'Could not connect to {GATE_DELAY_X_PV} within 5s.')
+            raise RuntimeError(f'Could not connect to {gate_delay_x_name} within 5s. '
+                               f'Check --fpga-prefix (currently "{args.fpga_prefix}").')
         if not gate_delay_y_pv.wait_for_connection(timeout=5.0):
-            raise RuntimeError(f'Could not connect to {GATE_DELAY_Y_PV} within 5s.')
+            raise RuntimeError(f'Could not connect to {gate_delay_y_name} within 5s. '
+                               f'Check --fpga-prefix (currently "{args.fpga_prefix}").')
 
         def update_delays(exposure_seconds: float) -> None:
             delay_units = int(round(exposure_seconds * DELAY_UNITS_PER_SECOND))
             gate_delay_x_pv.put(delay_units)
             gate_delay_y_pv.put(delay_units)
             print(f'[delay] exposure={exposure_seconds:.6f} s '
-                  f'-> {GATE_DELAY_X_PV} = {GATE_DELAY_Y_PV} = {delay_units} units',
+                  f'-> {gate_delay_x_name} = {gate_delay_y_name} = {delay_units} units',
                   flush=True)
 
         def on_exposure_change(value=None, **kwargs):
