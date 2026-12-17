@@ -18,6 +18,19 @@ versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `10.54.102.27`) on 2026-12-16. The delay lines (`GateDly-2` for X,
   `GateDly-3` for Y) and units (100 ns) are unchanged.
 
+### Added
+
+- `nv200_trigger_step_tomoscan`: appends to `coded_aperture_scans.log`
+  in the current directory, next to the positions files. It writes a
+  `script_start` line naming the positions files, a `scan_start` /
+  `scan_end` pair per tomoscan scan, and a `script_stop` line. The
+  `scan_end` line has the HDF file name, projections requested, frames
+  captured, exposure and the positions timestamp. Before this, scans
+  could only be matched to positions by time, and a scan taken while
+  the script was not running looked the same as one taken while it was.
+  The piezos are now also disarmed on `Scan cleanup failed`, not only
+  on `Scan complete`.
+
 ---
 
 ## v0.0.1 — `nv200_trigger_step` ported from 2bm-procedures

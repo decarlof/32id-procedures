@@ -20,6 +20,15 @@ Usage:
     3. Start tomoscans normally — every scan begins at positions[0].
     4. Press Enter to stop and restore manual control, then restart the IOC.
 
+Scan log:
+    Every run appends to ``coded_aperture_scans.log`` in the current
+    directory, next to the positions files: one ``script_start`` line naming
+    the positions files, a ``scan_start`` / ``scan_end`` pair per tomoscan
+    scan (``scan_end`` carries the HDF file name, projections requested,
+    frames captured and exposure), and a ``script_stop`` line. This is the
+    link between each HDF file and the aperture positions it was taken at;
+    projection k of a scan is at line k of the positions files.
+
 Notes:
     - Requires a sensor-equipped actuator for closed loop (closed_loop=True).
     - Positions must be within the actuator's closed-loop stroke range.
@@ -28,6 +37,7 @@ Notes:
 
 import argparse
 import asyncio
+import os
 from datetime import datetime
 
 import numpy as np
@@ -48,6 +58,25 @@ DEFAULT_FPGA_PREFIX = '32idMZ2:SG:'
 GATE_DELAY_X_SUFFIX = 'GateDly-2_DLY'
 GATE_DELAY_Y_SUFFIX = 'GateDly-3_DLY'
 DELAY_UNITS_PER_SECOND = 10_000_000
+
+# Append-only record linking each tomoscan HDF file to the positions files
+# that were loaded while it was collected. Written in the current directory.
+SCAN_LOG_NAME = 'coded_aperture_scans.log'
+
+
+def log_event(path: str, event: str, **fields) -> None:
+    """Append one tab-separated line: ISO time, event, then key=value fields.
+
+    The file is opened and closed on every call so each line is on disk
+    immediately, even if the script is killed later.
+    """
+    parts = [datetime.now().isoformat(timespec='seconds'), event]
+    parts += [f'{k}={v}' for k, v in fields.items()]
+    try:
+        with open(path, 'a') as f:
+            f.write('\t'.join(parts) + '\n')
+    except OSError as e:
+        print(f'[log] write to {path} FAILED: {e}', flush=True)
 
 
 async def _progress(done: int, total: int) -> None:
@@ -232,6 +261,10 @@ async def main():
     exposure_pv = None
     gate_delay_x_pv = None
     gate_delay_y_pv = None
+    num_angles_pv = None
+    full_file_name_pv = None
+    num_captured_pv = None
+    scan_log = None
     try:
         wg_x, pos_x = await setup_triggered_step(
             dev_x, n=args.n, closed_loop=True, random=args.random,
@@ -249,6 +282,33 @@ async def main():
         np.savetxt(fname_y, pos_y, fmt='%.4f', header='Y positions (um)')
         print(f'Positions saved to {fname_x} and {fname_y}')
 
+        scan_log = os.path.abspath(SCAN_LOG_NAME)
+        n_pos = len(pos_x)
+        log_event(scan_log, 'script_start',
+                  positions_x=os.path.abspath(fname_x),
+                  positions_y=os.path.abspath(fname_y),
+                  n=n_pos, random=args.random, range_max=args.range_max,
+                  tomoscan_prefix=args.tomoscan_prefix,
+                  fpga_prefix=args.fpga_prefix)
+        print(f'Logging scans to {scan_log}')
+
+        # PVs read when a scan ends, monitored so the scan-end callback only
+        # reads cached values and makes no Channel Access calls of its own.
+        num_angles_pv = PV(f'{args.tomoscan_prefix}NumAngles', auto_monitor=True)
+        fp_prefix = PV(f'{args.tomoscan_prefix}FilePluginPVPrefix').get(as_string=True, timeout=5.0)
+        if fp_prefix:
+            full_file_name_pv = PV(f'{fp_prefix}FullFileName_RBV', auto_monitor=True)
+            num_captured_pv = PV(f'{fp_prefix}NumCaptured_RBV', auto_monitor=True)
+        else:
+            print(f'[log] WARNING: could not read {args.tomoscan_prefix}FilePluginPVPrefix; '
+                  'scan_end lines will not name the HDF file.', flush=True)
+
+        # Set by a StartScan 0->1 seen during this run. A scan_end is only
+        # logged after one, so the initial monitor callback on connect, or a
+        # scan already running when the script started, does not produce a
+        # scan_end for a scan this run did not arm.
+        scan_armed = {'value': False}
+
         # Subscribe to tomoscan StartScan. pyepics fires the callback in a
         # background thread; marshal work back onto the main asyncio loop
         # via run_coroutine_threadsafe so all wg operations run in the
@@ -262,6 +322,8 @@ async def main():
                 asyncio.run_coroutine_threadsafe(
                     rearm_at_zero([wg_x, wg_y], ['X', 'Y']), loop
                 )
+                scan_armed['value'] = True
+                log_event(scan_log, 'scan_start', positions=timestamp)
 
         start_scan_pv = PV(start_pv_name, callback=on_start_scan, auto_monitor=True)
         # Wait for CA connection so we surface any typo/prefix mistake immediately.
@@ -275,15 +337,30 @@ async def main():
 
         # Disarm both piezos when tomoscan reports the scan is done.
         # ScanStatus is a UCHAR waveform record — pyepics gives us the
-        # decoded string in char_value; the trigger word is 'Scan complete'.
+        # decoded string in char_value. tomoscan's end_scan() sets
+        # 'Scan complete' for every scan, aborted or not; 'Scan cleanup
+        # failed' is set instead only when end_scan() itself raised.
         scan_status_pv_name = f'{args.tomoscan_prefix}ScanStatus'
 
         def on_scan_status(char_value=None, **kwargs):
-            if char_value == 'Scan complete':
-                print(f'\n[tomoscan] {scan_status_pv_name} -> "Scan complete" : disarming both piezos', flush=True)
+            if char_value in ('Scan complete', 'Scan cleanup failed'):
+                print(f'\n[tomoscan] {scan_status_pv_name} -> "{char_value}" : disarming both piezos', flush=True)
                 asyncio.run_coroutine_threadsafe(
                     disarm([wg_x, wg_y], ['X', 'Y']), loop
                 )
+                if not scan_armed['value']:
+                    return
+                scan_armed['value'] = False
+                hdf = full_file_name_pv.get(as_string=True) if full_file_name_pv else 'unknown'
+                captured = num_captured_pv.get() if num_captured_pv else 'unknown'
+                projections = num_angles_pv.get()
+                exposure = exposure_pv.get() if exposure_pv else 'unknown'
+                wraps = projections is not None and projections > n_pos
+                log_event(scan_log, 'scan_end', status=char_value.replace(' ', '_'),
+                          file=hdf, projections=projections, captured=captured,
+                          exposure=exposure, positions=timestamp, n=n_pos,
+                          wraps=wraps)
+                print(f'[log] {hdf} -> positions_[xy]_{timestamp}.txt', flush=True)
 
         scan_status_pv = PV(scan_status_pv_name, callback=on_scan_status, auto_monitor=True)
         if not scan_status_pv.wait_for_connection(timeout=5.0):
@@ -337,7 +414,10 @@ async def main():
         await loop.run_in_executor(None, lambda: input('Press Enter to stop...\n'))
     finally:
         print('Stopping...')
-        for pv in (start_scan_pv, scan_status_pv, exposure_pv, gate_delay_x_pv, gate_delay_y_pv):
+        if scan_log is not None:
+            log_event(scan_log, 'script_stop', positions=timestamp)
+        for pv in (start_scan_pv, scan_status_pv, exposure_pv, gate_delay_x_pv, gate_delay_y_pv,
+                   num_angles_pv, full_file_name_pv, num_captured_pv):
             if pv is not None:
                 try:
                     pv.clear_callbacks()
